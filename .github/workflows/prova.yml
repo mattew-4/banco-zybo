@@ -100,8 +100,10 @@ jobs:
           rc1=$?
           python -I server/selftest.py tests/cache_pmu.c 90 --expect "VERIFICA CACHE OK" >> perf.log 2>&1
           rc2=$?
+          python -I server/selftest.py tests/neon_pmu.c 20 --expect "VERIFICA NEON OK" >> perf.log 2>&1
+          rc3=$?
           cat perf.log
-          if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ]; then
+          if [ $rc1 -ne 0 ] || [ $rc2 -ne 0 ] || [ $rc3 -ne 0 ]; then
             msg=$(tail -n 60 perf.log | cut -c1-200 | sed -e 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
             echo "::error title=cache-wav::${msg}"
             exit 1
