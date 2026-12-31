@@ -351,6 +351,7 @@ namespace Antmicro.Renode.Peripherals.Zybo
 
         public static void Install(IMachine machine, bool on)
         {
+            CacheModel.machine = machine;
             TranslationCPU tcpu = null;
             foreach(var c in machine.SystemBus.GetCPUs()) { tcpu = c as TranslationCPU; break; }
             if(tcpu == null) { return; }
@@ -361,6 +362,8 @@ namespace Antmicro.Renode.Peripherals.Zybo
             Array.Clear(L2Events, 0, L2Events.Length);
             pmuCycles = 0;
             evAccess = evRefill = 0;
+            neonPending = currentNeon = 0;
+            neonByBlock.Clear();
             poll = pollRound = 0;
             ccntOn = false;
             ccntDiv = 1;
@@ -374,6 +377,16 @@ namespace Antmicro.Renode.Peripherals.Zybo
             try { lastPayInstr = tcpu.ExecutedInstructions; } catch(Exception) { lastPayInstr = 0; }
             try { tcpu.CyclesPerInstruction = baseMilli / 1000m; } catch(Exception) { }
             tcpu.SetHookAtMemoryAccess(on ? (MemoryAccessHook)OnAccess : null);
+            // Contatore di istruzioni NEON: un blocco tradotto eseguito passa da OnBlockBegin (indirizzo e
+            // numero di istruzioni) e OnBlockEnd. Le istruzioni NEON in ARM hanno cond = 0xF e coproc. 10/11
+            // (primo nibble 0xF seguito da 0x2/0x3): si contano una volta per blocco, scandagliando la
+            // memoria, e si accumulano a ogni fine blocco.
+            try
+            {
+                tcpu.SetHookAtBlockBegin(on ? (Action<ulong, uint>)OnBlockBegin : null);
+                tcpu.SetHookAtBlockEnd(on ? (Action<ulong, uint>)OnBlockEnd : null);
+            }
+            catch(Exception) { }
             if(on) { Poll(); }
         }
 
@@ -385,6 +398,48 @@ namespace Antmicro.Renode.Peripherals.Zybo
                 debtMilli = 0;
                 try { cpu.CyclesPerInstruction = baseMilli / 1000m; } catch(Exception) { }
             }
+        }
+
+        private static void OnBlockBegin(ulong address, uint size)
+        {
+            currentNeon = 0;
+            if((address & 1) != 0) { return; }                 // Thumb: non scandagliato
+            if(!neonByBlock.TryGetValue(address, out currentNeon))
+            {
+                currentNeon = CountNeon(address, size);
+                if(neonByBlock.Count < 1 << 20) { neonByBlock[address] = currentNeon; }
+            }
+        }
+
+        // scandaglia le istruzioni del blocco e conta quelle NEON (cond=F, coproc. avanzata)
+        private static uint CountNeon(ulong address, uint size)
+        {
+            if(size > 4096) { size = 4096; }
+            try
+            {
+                uint n = 0;
+                for(uint i = 0; i < size; i++)
+                {
+                    uint w = (uint)machine.SystemBus.ReadDoubleWord(address + i * 4);
+                    if((w & 0xFF000000u) == 0xF2000000u || (w & 0xFF000000u) == 0xF3000000u) { n++; }
+                }
+                return n;
+            }
+            catch(Exception) { return 0; }
+        }
+
+        private static void OnBlockEnd(ulong pc, uint executedInstructions)
+        {
+            neonPending += currentNeon;
+            if(neonPending >= 16) { FlushNeon(); }
+            currentNeon = 0;
+        }
+
+        private static void FlushNeon()
+        {
+            if(arm == null || neonPending <= 0) { neonPending = 0; return; }
+            try { arm.TlibUpdatePmuCounters(0x74, (uint)neonPending); } catch(Exception) { }
+            neonPending = 0;
         }
 
         private static void OnAccess(ulong pc, Antmicro.Renode.Logging.Profiling.MemoryOperation op, ulong va, ulong pa, uint width, ulong value)
@@ -620,6 +675,7 @@ namespace Antmicro.Renode.Peripherals.Zybo
                     if(evAccess > 0) { arm.TlibUpdatePmuCounters(0x04, (uint)evAccess); }
                     if(evRefill > 0) { arm.TlibUpdatePmuCounters(0x03, (uint)evRefill); }
                 }
+                FlushNeon();
             }
             catch(Exception)
             {
@@ -630,6 +686,7 @@ namespace Antmicro.Renode.Peripherals.Zybo
 
         private static TranslationCPU cpu;
         private static Arm arm;
+        private static IMachine machine;
         private static readonly uint[] l1 = new uint[256 * 4], l2 = new uint[2048 * 8];
         private static readonly bool[] l1Dirty = new bool[256 * 4], l2Dirty = new bool[2048 * 8], l2Pf = new bool[2048 * 8];
         private static bool l1On, watchAccess, watchRefill, ccntOn;
@@ -640,7 +697,10 @@ namespace Antmicro.Renode.Peripherals.Zybo
         private static double instrPerFlush;
         private static uint lfsr = 0xACE1u;
         private static long totalCycles, pending, evAccess, evRefill;
+        private static long neonPending;
+        private static uint currentNeon;
         private static double pmuCycles;
+        private static readonly Dictionary<ulong, uint> neonByBlock = new Dictionary<ulong, uint>();
     }
 
     // Controllore della cache L2 PL310 (0xF8F02000): abilitazione, manutenzione, contatori di eventi

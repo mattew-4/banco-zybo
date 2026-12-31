@@ -187,7 +187,13 @@ usa il tempo CPU e attiva un modello delle cache dati:
   `ddr_cycles` in `config.json`); con la D-cache spenta ogni lettura va in DDR;
 - **PMU**: `PMCCNTR` conta i cicli del tempo CPU (667 MHz: il doppio dei tick di `XTime`), compresi
   miss e attese sui registri, con il divisore per 64 di `PMCR.D`; gli eventi `0x03` (refill L1D) e
-  `0x04` (accesso L1D) sono contati dal modello.
+  `0x04` (accesso L1D) sono contati dal modello, e l'evento `0x74` (istruzioni NEON) conta le
+  istruzioni SIMD eseguite, rilevate con gli hook a inizio/fine blocco.
+- **Lab 5 — cache e SIMD**: i programmi `main.c`/`pmu.h` della sessione guidata girano senza modifiche.
+  `latency()` mostra la gerarchia in cicli per load, `bandwidth()` i byte per ciclo da L2 e DDR, e le
+  tre versioni del `dense` (scalare, vettorizzato da GCC, NEON) danno MAC per ciclo e `out[0]` identico,
+  con le istruzioni NEON contate nel contatore `0x74`. Cambiando `N_OUT` si vedono i pesi finire in L2
+  e in DDR (i `refills/100 MAC` salgono e la velocità scende).
 
 Con il modello attivo il CPI medio è più basso (`cpi_cache`: 1,355), perché parte del tempo è nei
 miss: l'FFT N = 512 a `-O2` dura sempre circa 157 µs, ma ora `max` supera `avg` e a N = 4096 i dati
